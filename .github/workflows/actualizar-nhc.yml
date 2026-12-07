@@ -1,0 +1,186 @@
+# Actualiza cada hora los datos de ciclones tropicales del NHC para la página.
+# El NHC no permite consultar sus datos directamente desde el navegador (sin
+# CORS), así que este robot los descarga en el servidor de GitHub y los guarda
+# como data/nhc_activos.json, que la página sí puede leer (mismo origen).
+# Usa solo el GITHUB_TOKEN automático; no necesita secretos ni credenciales.
+# Fuentes verificadas 7 dic 2026:
+#   - https://www.nhc.noaa.gov/CurrentStorms.json (lista de tormentas activas)
+#   - https://www.nhc.noaa.gov/gis/kml/nhc_active.kml (cono, trayectoria y avisos)
+#   - Patrón de archivos de pronóstico por tormenta (verificado en el archivo
+#     del NHC): https://www.nhc.noaa.gov/gis/forecast/{id}_5day_{aviso}.zip
+#     en vivo, y https://www.nhc.noaa.gov/gis/forecast/archive/{id}_5day_{aviso}.zip
+#     para avisos archivados (p. ej. Ian 2022, aviso 015, descarga verificada).
+#     El robot usa el KML porque no necesita saber el número de aviso.
+name: Actualizar datos NHC
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar el repositorio
+        uses: actions/checkout@v4
+
+      - name: Consultar el NHC y generar data/nhc_activos.json
+        run: |
+          python3 - <<'PYEOF'
+          import json
+          import urllib.request
+          import xml.etree.ElementTree as ET
+          from datetime import datetime, timezone
+
+          SALIDA = 'data/nhc_activos.json'
+          URL_TORMENTAS = 'https://www.nhc.noaa.gov/CurrentStorms.json'
+          URL_KML = 'https://www.nhc.noaa.gov/gis/kml/nhc_active.kml'
+
+          def bajar(url, timeout=30):
+              req = urllib.request.Request(
+                  url,
+                  headers={'User-Agent': 'Mozilla/5.0 (actualizacion-nhc; GitHub Actions)'})
+              with urllib.request.urlopen(req, timeout=timeout) as r:
+                  if r.status != 200:
+                      raise RuntimeError('HTTP %s en %s' % (r.status, url))
+                  return r.read()
+
+          def nombre_local(tag):
+              return tag.rsplit('}', 1)[-1]
+
+          def coords_a_lista(texto):
+              pts = []
+              for par in texto.strip().split():
+                  partes = par.split(',')
+                  if len(partes) < 2:
+                      continue
+                  try:
+                      lon = float(partes[0])
+                      lat = float(partes[1])
+                  except ValueError:
+                      continue
+                  pts.append([lon, lat])
+              return pts
+
+          def kml_a_capas(kml_bytes):
+              """Convierte el KML activo del NHC a tres colecciones GeoJSON:
+              cono, trayectoria y avisos. Sin tormentas, devuelve vacías."""
+              cono, trayectoria, avisos = [], [], []
+              try:
+                  raiz = ET.fromstring(kml_bytes)
+              except ET.ParseError as e:
+                  print('KML no se pudo leer:', e)
+                  return cono, trayectoria, avisos
+
+              def procesar_marca(marca, carpeta):
+                  nombre = ''
+                  geometria = None
+                  for x in list(marca):
+                      n = nombre_local(x.tag)
+                      if n == 'name' and x.text:
+                          nombre = x.text.strip()
+                      elif n in ('Point', 'LineString', 'Polygon'):
+                          geometria = (n, x)
+                  if geometria is None:
+                      return
+                  tipo, elem = geometria
+                  if tipo == 'Point':
+                      return  # la posición se dibuja desde la lista de tormentas
+                  coords = None
+                  for x in elem.iter():
+                      if nombre_local(x.tag) == 'coordinates' and x.text:
+                          coords = x.text
+                          break
+                  if not coords:
+                      return
+                  pts = coords_a_lista(coords)
+                  if len(pts) < 2:
+                      return
+                  nb = nombre.lower()
+                  props = {'nombre': nombre, 'tormenta': carpeta}
+                  if tipo == 'Polygon':
+                      if pts[0] != pts[-1]:
+                          pts.append(pts[0])
+                      geom = {'type': 'Polygon', 'coordinates': [pts]}
+                  else:
+                      geom = {'type': 'LineString', 'coordinates': pts}
+                  feat = {'type': 'Feature', 'properties': props, 'geometry': geom}
+                  if 'cone' in nb:
+                      cono.append(feat)
+                  elif 'past track' in nb:
+                      props['tipo'] = 'pasada'
+                      trayectoria.append(feat)
+                  elif 'track' in nb:
+                      props['tipo'] = 'pronóstico'
+                      trayectoria.append(feat)
+                  elif 'watch' in nb or 'warning' in nb:
+                      avisos.append(feat)
+                  # lo demás se ignora sin fallar
+
+              def recorrer(nodo, carpeta=''):
+                  for hijo in list(nodo):
+                      n = nombre_local(hijo.tag)
+                      if n == 'Folder':
+                          nombre = ''
+                          for x in list(hijo):
+                              if nombre_local(x.tag) == 'name' and x.text:
+                                  nombre = x.text.strip()
+                          recorrer(hijo, nombre or carpeta)
+                      elif n == 'Placemark':
+                          procesar_marca(hijo, carpeta)
+                      else:
+                          recorrer(hijo, carpeta)
+
+              recorrer(raiz)
+              return cono, trayectoria, avisos
+
+          def main():
+              try:
+                  datos = json.loads(bajar(URL_TORMENTAS).decode('utf-8'))
+              except Exception as e:
+                  print('No se pudo consultar CurrentStorms.json:', e)
+                  print('Se conserva el archivo anterior sin cambios.')
+                  return 0
+              tormentas = datos.get('activeStorms') or []
+              cono, trayectoria, avisos = [], [], []
+              try:
+                  cono, trayectoria, avisos = kml_a_capas(bajar(URL_KML))
+              except Exception as e:
+                  print('No se pudo consultar el KML activo:', e)
+              salida = {
+                  'actualizado_utc': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                  'fuente': 'NHC CurrentStorms.json + gis/kml/nhc_active.kml',
+                  'tormentas': tormentas,
+                  'capas': {
+                      'cono': {'type': 'FeatureCollection', 'features': cono},
+                      'trayectoria': {'type': 'FeatureCollection', 'features': trayectoria},
+                      'avisos': {'type': 'FeatureCollection', 'features': avisos},
+                  },
+              }
+              with open(SALIDA, 'w', encoding='utf-8') as f:
+                  json.dump(salida, f, ensure_ascii=False, indent=2)
+              print('Tormentas activas:', len(tormentas),
+                    '| cono:', len(cono),
+                    '| trayectoria:', len(trayectoria),
+                    '| avisos:', len(avisos))
+              return 0
+
+          if __name__ == '__main__':
+              raise SystemExit(main())
+          PYEOF
+
+      - name: Guardar cambios si el archivo cambió
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/nhc_activos.json
+          if git diff --cached --quiet; then
+            echo "Sin cambios en los datos del NHC."
+          else
+            git commit -m "Actualizar datos NHC"
+            git push
+          fi
