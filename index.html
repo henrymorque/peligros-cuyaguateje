@@ -1083,7 +1083,7 @@ document.querySelectorAll('#panel input[data-capa]').forEach(function (chk) {
       if (!frames.length) throw new Error('sin frames');
       var ultimo = frames[frames.length - 1];
       var url = (d.host || 'https://tilecache.rainviewer.com') + ultimo.path + '/256/{z}/{x}/{y}/2/1_1.png';
-      capas.radar = L.tileLayer(url, { opacity: 0.6, attribution: 'Radar: RainViewer', maxZoom: 19 });
+      capas.radar = L.tileLayer(url, { opacity: 0.6, attribution: 'Radar: RainViewer', maxZoom: 19, maxNativeZoom: 7 });
       var fecha = new Date(ultimo.time * 1000);
       var horaUTC = fecha.toISOString().substr(11, 5) + ' UTC';
       barra.textContent = 'Radar: último frame ' + horaUTC + ' (RainViewer)';
