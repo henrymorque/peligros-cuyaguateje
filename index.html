@@ -775,7 +775,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
          micropresas, red pluviométrica y red de niveles (PMA / Recursos Hidráulicos).</p>
       <p>Capas en vivo: ciclones tropicales (NHC, datos actualizados cada hora
          automáticamente), radar de lluvia (RainViewer),
-         análisis de superficie (WPC / NOAA). Mapa base: CARTO / OpenStreetMap.</p>
+         análisis de superficie (WPC / NOAA). Mapa base: OpenStreetMap (respaldo: Esri World Street Map).</p>
       <p>Los valores no disponibles se muestran como ///. Esta es la versión 1;
          las capas de cooperativas y relieve se añadirán cuando estén disponibles.</p>
     </details>
@@ -783,7 +783,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
 </div>
 
 <div id="barra-estado">
-  <span id="estado-base">Mapa base: CARTO</span>
+  <span id="estado-base">Mapa base: OpenStreetMap</span>
   <span id="estado-radar">Radar: sin consultar</span>
   <span id="estado-ciclones">Ciclones: consultando…</span>
 </div>
@@ -814,25 +814,31 @@ var DATOS = {
 var mapa = L.map('mapa').setView([22.30, -84.00], 10);
 
 // ---------- Mapa base con respaldo ----------
-var baseCarto = L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/">CARTO</a>',
-  subdomains: 'abcd', maxZoom: 19
-});
+// OpenStreetMap es el mapa base principal (gratuito, sin clave API, y
+// soporta todo el rango de zoom). El mapa base anterior (CARTO) dejó de
+// funcionar: devuelve una imagen "API KEY REQUIRED" con HTTP 200, así
+// que el respaldo por tileerror nunca se activaba, y además no soporta
+// el zoom de la página ("Zoom Level Not Supported"). Respaldo: Esri
+// World Street Map (gratuito, sin clave), solo si OSM falla de verdad.
 var baseOSM = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
   maxZoom: 19
 });
+var baseEsri = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+  attribution: 'Esri, HERE, Garmin, &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  maxZoom: 19
+});
 var erroresBase = 0, baseRespaldo = false;
-baseCarto.on('tileerror', function () {
+baseOSM.on('tileerror', function () {
   erroresBase++;
   if (erroresBase >= 3 && !baseRespaldo) {
     baseRespaldo = true;
-    mapa.removeLayer(baseCarto);
-    baseOSM.addTo(mapa);
-    document.getElementById('estado-base').textContent = 'Mapa base: OpenStreetMap (respaldo, CARTO sin conexión)';
+    mapa.removeLayer(baseOSM);
+    baseEsri.addTo(mapa);
+    document.getElementById('estado-base').textContent = 'Mapa base: Esri World Street Map (respaldo, OpenStreetMap sin conexión)';
   }
 });
-baseCarto.addTo(mapa);
+baseOSM.addTo(mapa);
 
 // ---------- Utilidades ----------
 function v(x) {
